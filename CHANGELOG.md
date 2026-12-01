@@ -1,5 +1,39 @@
 # Changelog
 
+## 2026-12-01（电池充电上限 80%）
+
+### 新增
+
+- `EFI/OC/ACPI/SSDT-BATT80.aml`（OEM `TUFBTP` / TableID `BATT80`）：在 `\_SB.PCI0.SBRG.BAT0._INI` 里执行 `SECC(0x0C, 0x50)` 并写 `BH30 = 0x50`，把充电上限锁在 80%。
+- 源码见 `docs/SSDT-BATT80.dsl`。
+- `config.plist` 与 `config-installed.plist` 的 `ACPI → Add` 新增该条目（`Enabled = true`，排在 `SSDT-BATT.aml` 之后）。
+
+### 为什么不是 `_BTP`
+
+标准 ACPI `_BTP` 在本机实测无效：SSDT 确认加载（`SSDT-28.aml`）后放电到 80% 以下再插电，仍一路充到 100%。静态分析确认整个 DSDT 只有 `_BTP` 自己写 `BTPL/BTPM/BTPH`，ASUS 的 `WMNB` 里没有任何分支动这三个字段。
+
+### 实际路径
+
+```text
+WMNB 分支 IIA0 == 0x00120057 (ASUS_WMI_DEVID_RSOC)
+  → SRSC (IIA1)
+  → SECC (0x0C, 百分比)
+  → BH30 = 0x50
+```
+
+与 Linux `asus-wmi.c` 的 `charge_control_end_threshold` 完全一致。`SECC()` 与键盘背光共用（那里是命令 `0x05`）。
+
+### 实测
+
+从 75% 插电起充，`CurrentCapacity` 停在 **3876 / 4845 = 80.0%**，`IsCharging = No`、`ExternalConnected = Yes`，电源指示灯由红转白，4 分钟内 7 次采样稳定不涨。
+
+### 注意
+
+- 菜单栏 / `pmset` 显示约 84%，是 powerd 的独立估算口径；`ioreg` 的 `StateOfCharge` 为 80，以容量比为准。
+- 想临时充满：把 `SSDT-BATT80.aml` 的 `Enabled` 改为 `false` 后重启。
+
+---
+
 ## 2026-11-22（第二批）
 
 ### CPU 名称

@@ -58,7 +58,7 @@ EFI/
 ├── BOOT/
 │   └── BOOTx64.efi
 └── OC/
-    ├── ACPI/        9 个 SSDT（含自定义 AC 修复、AsusSMC 键盘背光）
+    ├── ACPI/        10 个 SSDT（含自定义 AC 修复、AsusSMC 键盘背光、电池 80% 上限）
     ├── Drivers/     4 个驱动
     ├── Kexts/       34 个 kext
     ├── Resources/   OpenCanopy 图形界面资源
@@ -68,7 +68,8 @@ EFI/
     ├── config-installer.plist          全新安装用（无 nvfb 参数）
     └── config-rollback-noacfix.plist   回滚用（关闭 AC 修复）
 docs/
-└── SSDT-ASUS.dsl                       AsusSMC 键盘背光 SSDT 源码
+├── SSDT-ASUS.dsl                       AsusSMC 键盘背光 SSDT 源码
+└── SSDT-BATT80.dsl                     电池 80% 充电上限 SSDT 源码
 tools/
 └── fix-nullmoth-backlight.sh           NullMoth 亮度保存修复脚本
 CREDITS.md                              来源与第三方许可
@@ -225,6 +226,73 @@ sudo powermetrics -n 1 -i 1000 --samplers cpu_power | grep "System Average frequ
 ```bash
 kmutil showloaded --list-only | grep RealtekRTL8111
 ```
+
+### 11. 电池充电上限 80%（SSDT-BATT80）
+
+长期插电办公时电池常年 100% 会加速老化。本 EFI 加了 `SSDT-BATT80.aml`，每次开机自动把充电上限设为 **80%**，指示灯到点由红转白，不再继续充。
+
+**为什么不能用标准办法**
+
+- Windows 里 MyASUS 设的 80% 只写 EC 运行时状态，切到 macOS 就丢了。
+- 标准 ACPI 的 `_BTP`（Battery Trip Point）在本机**实测无效**：SSDT 确认加载、放电后插电仍一路充到 100%。ASUS EC 不读 `BTPL/BTPM/BTPH`。
+
+**本机实际的充电控制路径**
+
+源码级对照 `DSDT` 与 Linux `asus-wmi.c`，ASUS 走的是 WMI 私有命令：
+
+```text
+WMNB (method "DSTS") 里 IIA0 == 0x00120057 (ASUS_WMI_DEVID_RSOC)
+    → SRSC (IIA1)
+    → SECC (0x0C, 百分比)          ← EC 命令 0x0C，真正的开关
+    → BH30 = 0x50                  ← EC RAM offset 0xFE，_BST 据此置 bit3
+```
+
+Linux 侧 `charge_control_end_threshold` 用的就是 `asus_wmi_set_devstate(0x00120057, value)`，与上面完全一致。而 `SECC()` 就是键盘背光用的同一个 EC 通道（那里是命令 `0x05`）。
+
+所以 SSDT 不需要走 WMI，直接发 EC 命令：
+
+```asl
+Scope (\_SB.PCI0.SBRG.BAT0)
+{
+    Method (_INI, 0, NotSerialized)
+    {
+        SECC (0x0C, 0x50)    // 阈值 80%
+        BH30 = 0x50          // 让 _BST 报告"已停止充电"
+    }
+}
+```
+
+`_INI` 在开机枚举电池设备时执行一次，等效持久化，与 Windows 侧设置无关。
+
+**实测结果**
+
+插电从 75% 起充：
+
+| 时间 | 电量 | 状态 |
+|---|---|---|
+| 13:30 | 75% | charging |
+| 13:35 | 80% | charging |
+| 13:39 | 84%（pmset 口径） | **not charging** |
+| 13:42 | 同上 | 稳定不动 |
+
+准确值 `CurrentCapacity 3876 / MaxCapacity 4845 = 80.0%`，`IsCharging = No`、`ExternalConnected = Yes`，指示灯变白。
+
+验证：
+
+```bash
+ioreg -r -c AppleSmartBattery -l -w0 | grep -E '"(CurrentCapacity|MaxCapacity|IsCharging)"'
+```
+
+> 显示口径差异：菜单栏与 `pmset` 会显示 84% 左右（powerd 用自己的满充容量估算），`ioreg` 的 `StateOfCharge` 是 80。以容量比为准确。
+
+**行为说明**
+
+- 插电停在 80%，掉到 75% 附近会重新补到 80%（ASUS 冷却回差）
+- 低于阈值充电时，系统偶尔闪一下"未充电"，是 `BH30 = 0x50` 让 `_BST` 置 bit3 造成的，`IsCharging` 仍是 Yes，实际在充
+
+**临时充满**
+
+把 `config.plist` 里 `SSDT-BATT80.aml` 的 `Enabled` 改成 `false`，重启即恢复 100% 充电。也可直接改 `docs/SSDT-BATT80.dsl` 里的 `0x50`（如 `0x3C` = 60%）后重编译。
 
 ---
 

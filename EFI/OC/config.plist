@@ -64,6 +64,14 @@
 			</dict>
 			<dict>
 				<key>Comment</key>
+				<string>SSDT-BATT80.aml (battery charge limit 80% via EC command 0x0C)</string>
+				<key>Enabled</key>
+				<true/>
+				<key>Path</key>
+				<string>SSDT-BATT80.aml</string>
+			</dict>
+			<dict>
+				<key>Comment</key>
 				<string>AC present via IT55.ACIN (fixes ADP0._PSR reading dead EXBU)</string>
 				<key>Enabled</key>
 				<true/>
